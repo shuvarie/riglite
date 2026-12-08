@@ -33,7 +33,7 @@ use riglite::providers::openai::{self, OpenAI};
 #[tokio::main]
 async fn main() -> Result<(), anyhow::Error> {
     // The client reads `OPENAI_API_KEY` and builds the models it serves.
-    let model = OpenAI::from_env()?.completion(openai::GPT_6_1_SOL);
+    let model = OpenAI::from_env()?.completion(openai::GPT_6_2_SOL);
     let comedian = AgentBuilder::new(model)
         .preamble("You are a comedian here to entertain the user using humour and jokes.")
         .build();

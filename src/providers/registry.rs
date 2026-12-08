@@ -1050,7 +1050,7 @@ impl ConnectOptions {
     /// use riglite::providers::registry::ConnectOptions;
     ///
     /// let options = ConnectOptions::new().api_key("access-token").account_id("account");
-    /// let model = Catalog::builtin().connect_with("chatgpt/gpt-6.1-sol", options)?;
+    /// let model = Catalog::builtin().connect_with("chatgpt/gpt-6.2-sol", options)?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn account_id(mut self, account_id: impl Into<String>) -> Self {

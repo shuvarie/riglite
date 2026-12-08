@@ -172,9 +172,7 @@ impl HttpExchange {
         let response = match http.send_streaming(request).await {
             // Custom transports may return rejected responses directly; preserve
             // their status, headers, and bounded body in the error.
-            Ok(response) if response.status() != http::StatusCode::OK => {
-                Err(reject_response(response).await)
-            }
+            Ok(response) if !response.status().is_success() => Err(reject_response(response).await),
             Ok(response) => {
                 match wrong_content_type(
                     response.headers(),
@@ -433,10 +431,10 @@ const REJECTED_BODY_LIMIT: usize = 1 << 20;
 /// that keeps yielding empty chunks cannot hold the opener.
 const REJECTED_CHUNK_LIMIT: usize = 4096;
 
-/// Turn a reply the driver will not stream (any status but 200, a 204
-/// included: a status is a status) into the non-success error, reading the
-/// body to its end (bounded in bytes and chunks) so the provider's payload
-/// and the transport's headers ride on the error.
+/// Turn a reply the driver will not stream (a non-success status) into the
+/// non-success error, reading the body to its end (bounded in bytes and
+/// chunks) so the provider's payload and the transport's headers ride on the
+/// error.
 async fn reject_response(
     response: http::Response<crate::http_client::BoxedStream>,
 ) -> http_client::Error {
