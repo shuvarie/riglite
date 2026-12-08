@@ -457,6 +457,31 @@ async fn a_non_success_streaming_response_is_rejected_as_the_streams_only_item()
     );
 }
 
+/// A reply the transport hands back with another 2xx status is read, as the
+/// unary path reads it: any 2xx is a success.
+#[tokio::test]
+async fn a_streamed_reply_with_another_2xx_status_is_read() {
+    for status in [http::StatusCode::OK, http::StatusCode::ACCEPTED] {
+        let http = NonSuccessStreamingClient {
+            status,
+            headers: http::HeaderMap::new(),
+            body: Bytes::from_static(
+                b"data: {\"type\":\"delta\",\"text\":\"hi\"}\n\ndata: {\"type\":\"stop\",\"usage\":{\"output_tokens\":1}}\n\n",
+            ),
+        };
+        let response = Model::new(Echo::streaming().relaxed(), http)
+            .stream(prompt())
+            .expect("the stream opens")
+            .finish()
+            .await;
+        assert_eq!(
+            response.as_ref().ok().and_then(text_of),
+            Some("hi"),
+            "status {status}: {response:?}"
+        );
+    }
+}
+
 /// A transport whose reply sends `frames`, then fails.
 #[derive(Clone)]
 struct Broken(Vec<&'static str>);
