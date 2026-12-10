@@ -143,7 +143,7 @@ opt-level = "s"
 
 
 [workspace.package]
-version = "0.47.0"
+version = "0.48.0"
 edition = "2024"
 # The toolchain in rust-toolchain.toml, the only one CI builds with.
 rust-version = "1.97.1"
@@ -168,7 +168,7 @@ rust-version = "1.97.1"
 #
 # The library is the workspace-root package; examples depend on it via
 # `rig.workspace = true` (add per-example features at the use site).
-riglite = { path = ".", version = "0.47.0" }
+riglite = { path = ".", version = "=0.48.0" }
 anyhow = "1"
 assert_fs = "1"
 async-stream = "0.3"
