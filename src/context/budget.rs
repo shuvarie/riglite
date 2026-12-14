@@ -23,6 +23,8 @@ pub struct Budget {
     tail: u64,
     preamble: u64,
     per_result: u64,
+    drop: bool,
+    prune: bool,
 }
 
 impl Budget {
@@ -34,6 +36,8 @@ impl Budget {
             tail: 8_000,
             preamble: 0,
             per_result: 1_000,
+            drop: true,
+            prune: true,
         }
     }
 
@@ -50,6 +54,38 @@ impl Budget {
     pub fn tail(mut self, tokens: u64) -> Self {
         self.tail = tokens;
         self
+    }
+
+    /// Whether a trim may drop the oldest messages when stubbing old tool
+    /// results is not enough.
+    ///
+    /// A host that compacts on measured usage turns this off: a request that
+    /// silently carries less than the conversation holds is how a resumed turn
+    /// stops making sense, and the host would rather be told to compact than be
+    /// sent a fragment it never chose.
+    #[must_use = "the setting applies to the returned value"]
+    pub fn allow_drop(mut self, allow: bool) -> Self {
+        self.drop = allow;
+        self
+    }
+
+    /// Whether a trim may drop the oldest messages.
+    pub fn allows_drop(&self) -> bool {
+        self.drop
+    }
+
+    /// Whether stale tool output may be replaced by a skeleton before the request
+    /// is sent. A view decision: nothing stored changes, and the call itself stays,
+    /// so the model knows what it already tried and can run it again.
+    #[must_use = "the setting applies to the returned value"]
+    pub fn prune(mut self, prune: bool) -> Self {
+        self.prune = prune;
+        self
+    }
+
+    /// Whether stale tool output may be pruned.
+    pub fn allows_prune(&self) -> bool {
+        self.prune
     }
 
     /// Tokens the system prompt and tool definitions take, which the history

@@ -64,10 +64,13 @@ mod writer;
 pub use blobs::BLOBS;
 pub use compaction::{
     AFTER_OVERFLOW, COMPACTED, ClearPlan, ClearToolOutputs, Cleared, CompactReason, Compacted,
-    CompactionPolicy, NearWindow, Summarized, Summarizer, SummaryCut, SummaryError, SummaryLimits,
+    CompactionPolicy, CutPolicy, DEFAULT_TAIL_TOKENS, MAX_TAIL_SHARE_PERCENT, MIN_TAIL_TOKENS,
+    MIN_TAIL_TURNS, NearWindow, Summarized, Summarizer, SummaryCut, SummaryError, SummaryLimits,
     SummaryPlan, SummaryPrompts, SummaryState, TrackArgument, TrackedSet, Uncompacted, UndoError,
-    apply_summary, estimate_tokens, is_output_notes, known_limits, summarized_in_log,
-    summarized_prefix, summary_author, summary_in, summary_state, undo_summary,
+    WindowCut, apply_summary, checkpoint_output_budget, estimate_tokens, is_output_notes,
+    known_limits, overhead, plan_cut, region_limit, reserve, should_compact, summarized_in_log,
+    summarized_prefix, summary_author, summary_in, summary_state, tail_budget, tail_ceiling,
+    undo_summary, usable_window,
 };
 pub use format::{FORMAT, LogRewrite, Repair, SESSION, SessionError, Stamp};
 pub use listing::read_conversation;

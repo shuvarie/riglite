@@ -499,6 +499,7 @@ fn a_clear_plan_keeps_small_outputs_and_its_notes_survive_the_next_clearing() {
     let clearing = ClearToolOutputs {
         keep_tokens: 1_500,
         keep_under: 500,
+        ..ClearToolOutputs::default()
     };
     let plan = clearing.plan(&conversation);
     let planned: Vec<CallId> = plan
@@ -542,14 +543,194 @@ fn a_clear_plan_keeps_small_outputs_and_its_notes_survive_the_next_clearing() {
     let everything = ClearToolOutputs {
         keep_tokens: 0,
         keep_under: 0,
+        ..ClearToolOutputs::default()
     };
     everything.clear_conversation(&mut conversation, summary_author());
     let expected = ["text", "cleared", "cleared", "cleared", "notes", "cleared"];
     assert_eq!(parts(&conversation), expected);
 }
 
-/// A summary of its own reads the conversation and fits the model,
-/// whatever share of the window its output limit takes.
+#[test]
+fn for_window_sizes_the_start_threshold_and_the_batch() {
+    let small = ClearToolOutputs::for_window(65_536);
+    let large = ClearToolOutputs::for_window(600_000);
+    // The protection window is a share of the window, not a constant: a fixed
+    // forty thousand would cover a small model's whole tail.
+    assert!(small.keep_tokens < large.keep_tokens);
+    assert!(small.minimum_reclaim >= 2_048);
+    // Nothing is cleared until the transcript is most of what a request may read.
+    assert_eq!(small.start_tokens, (65_536 - 13_107) * 3 / 5);
+    // An unknown window is left alone rather than sized from nothing.
+    assert_eq!(ClearToolOutputs::for_window(0), ClearToolOutputs::default());
+}
+
+/// A cleared output names what ran and how much went, so the next model can tell
+/// a cleared read from a cleared test run and knows it may run it again.
+#[test]
+fn a_cleared_output_names_what_ran() {
+    // The last message is what the model must answer, so it is never touched;
+    // the result under test sits before it.
+    let mut messages = [
+        result("1", &format!("a\nb\nc\n{}", "x".repeat(4_000))),
+        Message::assistant("done"),
+    ]
+    .map(Arc::new);
+    let policy = ClearToolOutputs {
+        keep_tokens: 0,
+        keep_under: 0,
+        ..ClearToolOutputs::default()
+    };
+    assert_eq!(policy.clear(&mut messages).results, 1);
+    let Message::User { content } = &*messages[0] else {
+        panic!("a user message");
+    };
+    let Some(UserContent::ToolResult(result)) = content.first() else {
+        panic!("a tool result");
+    };
+    let text = result.content.first().and_then(ToolResultContent::as_text);
+    let text = text.unwrap_or_default();
+    assert!(text.starts_with(ClearToolOutputs::MARKER), "{text}");
+    assert!(
+        text.contains("`read` returned about "),
+        "names the tool: {text}"
+    );
+    assert!(
+        text.contains(" tokens, 4 lines; run it again"),
+        "names the size and the shape: {text}"
+    );
+}
+
+/// The work in hand keeps its output whatever it costs.
+#[test]
+fn clearing_protects_the_recent_turns() {
+    let big = "x".repeat(4_000);
+    let mut messages = [
+        Message::user("first"),
+        call("1", "read", "a.rs"),
+        result("1", &big),
+        Message::user("second"),
+        call("2", "read", "b.rs"),
+        result("2", &big),
+    ]
+    .map(Arc::new);
+    let policy = ClearToolOutputs {
+        keep_tokens: 0,
+        keep_under: 0,
+        protect_turns: 1,
+        ..ClearToolOutputs::default()
+    };
+    let cleared = policy.clear(&mut messages);
+    assert_eq!(cleared.results, 1, "only the older turn is cleared");
+}
+
+/// A result is a user message in this format, and must not be counted as a turn:
+/// otherwise the protection window would cover one tool exchange, not one turn a
+/// person typed.
+#[test]
+fn a_tool_result_does_not_open_a_protected_turn() {
+    let big = "x".repeat(4_000);
+    let mut messages = [
+        Message::user("only turn"),
+        call("1", "read", "a.rs"),
+        result("1", &big),
+        call("2", "read", "b.rs"),
+        result("2", &big),
+    ]
+    .map(Arc::new);
+    let policy = ClearToolOutputs {
+        keep_tokens: 0,
+        keep_under: 0,
+        protect_turns: 1,
+        ..ClearToolOutputs::default()
+    };
+    // The single typed turn is protected, so the tool exchange inside it is left
+    // alone rather than one result surviving and the other going.
+    assert_eq!(policy.clear(&mut messages), Cleared::default());
+}
+
+/// Output the model cannot re-derive is kept whatever its size.
+#[test]
+fn clearing_keeps_a_protected_tools_output() {
+    let big = "x".repeat(4_000);
+    let asked = Message::User {
+        content: vec![UserContent::ToolResult(ToolResult {
+            is_error: false,
+            call: CallId::from_wire("9"),
+            name: ToolName::new("question").expect("a tool name"),
+            content: vec![ToolResultContent::text("they chose the second option")],
+        })],
+    };
+    let mut messages = [
+        call("9", "question", "which"),
+        asked,
+        call("1", "read", "a.rs"),
+        result("1", &big),
+        Message::assistant("done"),
+    ]
+    .map(Arc::new);
+    let policy = ClearToolOutputs {
+        keep_tokens: 0,
+        keep_under: 0,
+        protected_tools: ["question".to_string()].into_iter().collect(),
+        ..ClearToolOutputs::default()
+    };
+    let cleared = policy.clear(&mut messages);
+    assert_eq!(cleared.results, 1, "the answer the user gave stays");
+}
+
+/// Clearing rewrites history and costs a prompt-cache miss, so nothing goes while
+/// the transcript has room.
+#[test]
+fn clearing_waits_until_the_window_fills() {
+    let big = "x".repeat(40_000);
+    let mut messages = [result("1", &big), result("2", &big)].map(Arc::new);
+    let policy = ClearToolOutputs {
+        keep_tokens: 0,
+        keep_under: 0,
+        start_tokens: 1_000_000,
+        ..ClearToolOutputs::default()
+    };
+    assert_eq!(policy.clear(&mut messages), Cleared::default());
+}
+
+/// The reclaim advances in whole batches, so an intermediate turn sends a
+/// byte-identical prefix and the provider's prompt cache survives.
+#[test]
+fn clearing_advances_in_batches() {
+    let big = "x".repeat(4_000);
+    let build = || -> Vec<Arc<Message>> {
+        vec![
+            result("1", &big),
+            result("2", &big),
+            result("3", &big),
+            result("4", &big),
+            Message::assistant("done"),
+        ]
+        .into_iter()
+        .map(Arc::new)
+        .collect()
+    };
+    let policy = ClearToolOutputs {
+        keep_tokens: 0,
+        keep_under: 0,
+        minimum_reclaim: 2_000,
+        ..ClearToolOutputs::default()
+    };
+    let mut messages = build();
+    let first = policy.clear(&mut messages);
+    assert_eq!(first.tokens, 4_000, "exactly one batch of two results");
+    // One more result arrives; the batch boundary has not moved, so the prefix
+    // that was sent stays identical.
+    let mut more = build();
+    more.insert(4, Arc::new(result("5", &big)));
+    assert_eq!(policy.clear(&mut more).tokens, 4_000, "same batch");
+    // Two more cross the next boundary, which prunes the batch behind them.
+    let mut more = build();
+    more.insert(4, Arc::new(result("5", &big)));
+    more.insert(5, Arc::new(result("6", &big)));
+    assert_eq!(policy.clear(&mut more).tokens, 6_000, "the next batch");
+}
+
 #[test]
 fn a_summary_of_its_own_on_a_small_model_reads_the_conversation() {
     for (window, output, reason, asked) in [

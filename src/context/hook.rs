@@ -177,6 +177,22 @@ impl AgentHook for ContextHook {
                 ),
             );
         }
+        // Stubbing old tool results is the only rewrite this hook makes when a
+        // caller forbids dropping messages, and a history that still does not fit
+        // after it is stopped rather than sent short: a request carrying less than
+        // the conversation holds is how a resumed turn stops making sense.
+        if !self.budget.allows_drop() && !self.budget.fits(plan.tokens()) {
+            return CompletionCallAction::stop_with(
+                crate::error::ErrorKind::ContextOverflow,
+                format!(
+                    "the request still takes about {} tokens after stubbing old tool results, \
+                     which this {} token budget cannot hold, and dropping messages is not \
+                     allowed",
+                    plan.tokens(),
+                    self.budget.window()
+                ),
+            );
+        }
         tracing::debug!(
             target: "riglite",
             stubbed = plan.stubbed(),

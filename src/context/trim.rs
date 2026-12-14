@@ -13,7 +13,27 @@ pub fn estimate(history: &[Arc<Message>]) -> u64 {
     crate::memory::estimate_tokens(history)
 }
 
-/// A history made to fit a [`Budget`], and what that took.
+/// A host that compacts on measured usage forbids dropping messages: a request
+/// carrying less than the conversation holds is how a resumed turn stops making
+/// sense, and it would rather be stopped and told to compact.
+#[test]
+fn a_budget_can_refuse_to_drop_messages() {
+    let history: Vec<Arc<Message>> = (0..40)
+        .map(|n| Arc::new(Message::user(format!("message {n}"))))
+        .collect();
+    let dropping = Budget::new(120).reserved(40).tail(0);
+    let plan = TrimPlan::of(&history, &dropping);
+    assert!(plan.dropped() > 0, "the default trims by dropping");
+
+    let keeping = Budget::new(120).reserved(40).tail(0).allow_drop(false);
+    assert!(!keeping.allows_drop());
+    let plan = TrimPlan::of(&history, &keeping);
+    assert_eq!(plan.dropped(), 0, "nothing was dropped");
+    assert_eq!(plan.history().len(), history.len(), "the history stands");
+    // It still does not fit, which is what tells the hook to stop the run.
+    assert!(!keeping.fits(plan.tokens()));
+}
+
 ///
 /// A tool result older than the tail and longer than
 /// [`per_result_tokens`](Budget::per_result_tokens) is replaced by one text
@@ -62,9 +82,11 @@ impl TrimPlan {
         }
 
         let mut dropped = 0;
-        while kept.len() > tail_len && tokens(&kept, &counter) > budget.allowed() {
-            drop_front(&mut kept);
-            dropped += 1;
+        if budget.allows_drop() {
+            while kept.len() > tail_len && tokens(&kept, &counter) > budget.allowed() {
+                drop_front(&mut kept);
+                dropped += 1;
+            }
         }
 
         Self {
@@ -198,7 +220,7 @@ fn stub(message: &Arc<Message>, cap: u64, counter: &HeuristicTokenCounter) -> Op
             other => other.clone(),
         })
         .collect();
-    changed.then(|| Message::User { content })
+    changed.then_some(Message::User { content })
 }
 
 /// What one content item of a user message costs, counted as a message of its

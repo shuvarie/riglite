@@ -32,6 +32,16 @@ use crate::memory::blobs::sha256_hex;
 use crate::memory::session::replay;
 use crate::memory::{HeuristicTokenCounter, SessionError, Store, TokenCounter};
 
+mod budget;
+mod plan;
+
+pub use budget::{
+    DEFAULT_TAIL_TOKENS, MAX_TAIL_SHARE_PERCENT, MIN_TAIL_TOKENS, MIN_TAIL_TURNS,
+    checkpoint_output_budget, overhead, region_limit, reserve, should_compact, tail_budget,
+    tail_ceiling, usable_window,
+};
+pub use plan::{CutPolicy, WindowCut, plan_cut};
+
 /// A summary of a conversation's older messages and the values tracked
 /// across compactions (such as the files a coding agent read). The default
 /// is the state before the first compaction.
@@ -451,6 +461,39 @@ impl CompactionPolicy {
         let mut next = state.clone();
         next.track(older, &self.tracked);
         Ok((next, request))
+    }
+
+    /// The cut policy this configuration asks for on `spec`: the tail sized
+    /// from the model's window rather than taken as a constant.
+    ///
+    /// [`keep_recent`](Self::keep_recent) is the configured tail, or 0 for a
+    /// share of the window; either way it is held to a share of it, and a
+    /// window too small for that share still leaves
+    /// [`MIN_TAIL_TOKENS`](crate::memory::MIN_TAIL_TOKENS).
+    pub fn cut_policy(&self, spec: Option<&ModelSpec>) -> CutPolicy {
+        let configured = self.keep_recent.map_or(0, |tokens| tokens as u64);
+        CutPolicy::from_spec(spec, configured)
+    }
+
+    /// Where compacting `messages` should cut, held to a ceiling and to the
+    /// share of the transcript a compaction must replace.
+    ///
+    /// Unlike [`cut`](Self::cut) this refuses a tail that grows past its
+    /// ceiling by splitting an oversized turn, and reports when even that was
+    /// not possible ([`WindowCut::over_ceiling`]) rather than promising a
+    /// budget it did not honor.
+    pub fn windowed_cut(
+        &self,
+        messages: &[Arc<Message>],
+        from: usize,
+        spec: Option<&ModelSpec>,
+    ) -> Option<WindowCut> {
+        plan_cut(
+            messages,
+            from,
+            self.cut_policy(spec),
+            &HeuristicTokenCounter::default(),
+        )
     }
 }
 
@@ -1146,6 +1189,21 @@ impl Summarizer {
             .map_or(most, |model| most.min(u64::from(model)))
     }
 
+    /// The `max_tokens` to ask for when the request so far is `prompt_tokens`
+    /// long, and whether the window could not afford the floor.
+    ///
+    /// A provider that is left to its own default can push prompt plus
+    /// completion past the window, and a request to summarize a nearly full
+    /// session is then rejected for being too long, which is the one failure
+    /// compaction exists to prevent. The configured
+    /// [`summary_tokens`](SummaryLimits::summary_tokens) stays an upper bound.
+    pub fn checkpoint_tokens(&self, spec: &ModelSpec, prompt_tokens: u64) -> (u64, bool) {
+        let window = spec.request_window();
+        let default = spec.max_output_tokens.map(u64::from).unwrap_or(0);
+        let (budget, tight) = checkpoint_output_budget(window, prompt_tokens, default);
+        (budget.min(self.max_tokens(spec)), tight)
+    }
+
     /// The message that asks for a summary at the end of the conversation
     /// itself, the agent's own request with its system prompt and tools cut
     /// before the first message kept, so the provider can read all of it
@@ -1335,20 +1393,46 @@ pub struct ClearToolOutputs {
     pub keep_tokens: usize,
     /// Tokens under which an output is never cleared.
     pub keep_under: usize,
+    /// Recent user turns whose output is always left alone: the work in hand is
+    /// what the next step reads.
+    pub protect_turns: usize,
+    /// Tools whose output is worth keeping in full — state the model cannot
+    /// re-derive, or words the user typed.
+    #[serde(default)]
+    pub protected_tools: BTreeSet<String>,
+    /// The smallest saving worth rewriting history for, and the batch size the
+    /// reclaim advances in, so an intermediate turn sends a byte-identical prefix
+    /// and the provider's prompt cache survives. 0 reclaims everything eligible at
+    /// once.
+    pub minimum_reclaim: usize,
+    /// How large the transcript must be before anything is cleared. Below it the
+    /// window has room, and clearing would only make the model read again what it
+    /// just read. 0 clears at any size.
+    pub start_tokens: usize,
 }
 
 impl Default for ClearToolOutputs {
-    /// The newest 20k tokens of output kept, and every output under 500.
+    /// The newest 20k tokens of output kept, every output under 500 tokens kept,
+    /// no turn or tool protected, no batch and no start threshold: the plain
+    /// policy. [`for_window`](Self::for_window) is what a real session uses.
     fn default() -> Self {
         Self {
             keep_tokens: 20_000,
             keep_under: 500,
+            protect_turns: 0,
+            protected_tools: BTreeSet::new(),
+            minimum_reclaim: 0,
+            start_tokens: 0,
         }
     }
 }
 
 impl ClearToolOutputs {
-    /// What a cleared output says.
+    /// The mark a cleared output opens with, so a later pass recognizes where an
+    /// earlier one stopped and clearing stays idempotent.
+    pub const MARKER: &'static str = "[output cleared:";
+
+    /// What an output cleared before the skeleton existed says.
     pub const PLACEHOLDER: &'static str =
         "[output cleared to fit the context window; run the tool again if needed]";
 
@@ -1371,7 +1455,42 @@ impl ClearToolOutputs {
         }
     }
 
-    /// Clears older tool outputs of `messages` in place.
+    /// Clears older tool outputs of `messages` as the policy for a model whose
+    /// window is `window` tokens sizes it.
+    ///
+    /// The protection window and the start threshold are shares of the window
+    /// rather than constants: a fixed forty thousand tokens protects more than a
+    /// small model's entire tail, which leaves clearing nothing to do precisely
+    /// where space is scarcest.
+    ///
+    /// ```
+    /// use riglite::memory::ClearToolOutputs;
+    ///
+    /// let small = ClearToolOutputs::for_window(65_536);
+    /// let large = ClearToolOutputs::for_window(600_000);
+    /// assert!(small.keep_tokens < large.keep_tokens);
+    /// assert_eq!(small.start_tokens, 39_321);
+    /// ```
+    pub fn for_window(window: u64) -> Self {
+        let mut policy = Self::default();
+        if window == 0 {
+            return policy;
+        }
+        let window = usize::try_from(window).unwrap_or(usize::MAX);
+        // `start_tokens` is the model's window less the reserve the trigger keeps
+        // free, so clearing begins once the transcript is most of what a request
+        // may read.
+        let usable = window.saturating_sub(budget::reserve(window as u64, 0) as usize);
+        policy.start_tokens = usable * 3 / 5;
+        policy.keep_tokens = policy.keep_tokens.min((usable / 4).max(2_048));
+        policy.minimum_reclaim = (policy.keep_tokens / 2).max(2_048);
+        // The last two turns are the work in hand: what the next step reads is
+        // whatever it just ran.
+        policy.protect_turns = 2;
+        policy
+    }
+
+    /// This policy clearing older tool outputs of `messages` in place.
     pub fn clear(&self, messages: &mut [Arc<Message>]) -> Cleared {
         let (targets, cleared) = self.targets(messages);
         for (at, items) in targets {
@@ -1422,10 +1541,29 @@ impl ClearToolOutputs {
         let counter = HeuristicTokenCounter::default();
         let mut cleared = Cleared::default();
         let mut targets: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
-        let mut kept = 0;
         let Some((_, earlier)) = messages.split_last() else {
             return (targets, cleared);
         };
+
+        // Nothing is reclaimed while the transcript has room: clearing rewrites
+        // history and costs a prompt-cache miss, which a small saving does not
+        // pay for.
+        if self.start_tokens > 0 {
+            let total: usize = messages
+                .iter()
+                .map(|message| counter.count(message.borrow()))
+                .sum();
+            if total < self.start_tokens {
+                return (targets, cleared);
+            }
+        }
+
+        let protected_from = self.protected_from(messages);
+        let protected: BTreeSet<&str> = self.protected_tools.iter().map(String::as_str).collect();
+
+        let mut kept = 0;
+        // Candidates newest first, as the walk finds them.
+        let mut candidates: Vec<(usize, usize, usize)> = Vec::new();
         for (at, message) in earlier.iter().enumerate().rev() {
             let Message::User { content } = message.borrow() else {
                 continue;
@@ -1435,19 +1573,65 @@ impl ClearToolOutputs {
                 let UserContent::ToolResult(result) = item else {
                     continue;
                 };
-                if result.is_error || is_cleared(&result.content) || tokens < self.keep_under {
+                // An error is usually one line and is what tells the next model
+                // not to repeat the attempt, so it stays whatever it costs.
+                if result.is_error
+                    || is_cleared(&result.content)
+                    || tokens < self.keep_under
+                    || at >= protected_from
+                    || protected.contains(result.name.as_str())
+                {
                     continue;
                 }
                 kept += tokens;
                 if kept <= self.keep_tokens {
                     continue;
                 }
-                targets.entry(at).or_default().push(item_at);
-                cleared.results += 1;
-                cleared.tokens += tokens;
+                candidates.push((at, item_at, tokens));
             }
         }
+
+        // Reclaim the oldest first, and only in whole `minimum_reclaim` batches:
+        // an intermediate turn then sends a byte-identical prefix and hits the
+        // provider's prompt cache, where clearing one result at a time would miss
+        // it on every turn.
+        let reclaimable: usize = candidates.iter().map(|&(_, _, tokens)| tokens).sum();
+        let budget = match self.minimum_reclaim {
+            0 => reclaimable,
+            batch => (reclaimable / batch) * batch,
+        };
+        let mut reclaimed = 0;
+        for &(at, item_at, tokens) in candidates.iter().rev() {
+            if reclaimed >= budget {
+                break;
+            }
+            targets.entry(at).or_default().push(item_at);
+            cleared.results += 1;
+            cleared.tokens += tokens;
+            reclaimed += tokens;
+        }
         (targets, cleared)
+    }
+
+    /// The index at which the last [`protect_turns`](Self::protect_turns) turns
+    /// begin: everything at or after it is still the work in hand.
+    ///
+    /// A session with fewer turns than the policy protects is protected in full,
+    /// which is the point of protecting them.
+    fn protected_from(&self, messages: &[impl Borrow<Message>]) -> usize {
+        if self.protect_turns == 0 {
+            return messages.len();
+        }
+        let mut seen = 0;
+        for (at, message) in messages.iter().enumerate().rev() {
+            if opens_turn(message.borrow()) {
+                seen += 1;
+                if seen == self.protect_turns {
+                    return at;
+                }
+            }
+        }
+        0
     }
 }
 
@@ -1567,8 +1751,10 @@ pub fn is_output_notes(text: &str) -> bool {
     text.starts_with(NOTES_OPEN) && text.ends_with(NOTES_CLOSE)
 }
 
-/// Replaces the tool results at `items` of `message` with the placeholder.
+/// Replaces the tool results at `items` of `message` with a skeleton naming
+/// what ran and how much went.
 fn clear_items(message: &mut Message, items: &[usize]) {
+    let counter = HeuristicTokenCounter::default();
     let Message::User { content } = message else {
         return;
     };
@@ -1576,14 +1762,58 @@ fn clear_items(message: &mut Message, items: &[usize]) {
         if let UserContent::ToolResult(result) = item
             && items.contains(&at)
         {
-            result.content = vec![ToolResultContent::text(ClearToolOutputs::PLACEHOLDER)];
+            let tokens = counter.count_user(&UserContent::ToolResult(result.clone()));
+            result.content = vec![ToolResultContent::text(skeleton(result, tokens))];
         }
     }
 }
 
-/// Whether `content` is a cleared output.
+/// What a cleared output says: what ran, how much went, and how to get it back.
+///
+/// The call itself stays, so the model still knows what it already tried and can
+/// run it again; an output that named neither the tool nor its size would leave
+/// the next model unable to tell a cleared read from a cleared test run.
+fn skeleton(result: &ToolResult, tokens: usize) -> String {
+    let lines: usize = result
+        .content
+        .iter()
+        .filter_map(ToolResultContent::as_text)
+        .map(|text| text.lines().count())
+        .sum();
+    let shape = match lines {
+        0 | 1 => String::new(),
+        lines => format!(", {lines} lines"),
+    };
+    format!(
+        "{} `{}` returned about {tokens} tokens{shape}; run it again if you need the output.]",
+        ClearToolOutputs::MARKER,
+        result.name,
+    )
+}
+
+/// Whether `message` opens a user turn rather than answering a reply's calls.
+///
+/// This format answers tool calls in user messages of their own, so counting
+/// every user message as a turn would make the protection window cover a whole
+/// tool exchange rather than the turns a person typed.
+fn opens_turn(message: &Message) -> bool {
+    match message {
+        Message::User { content } => !content
+            .iter()
+            .all(|item| matches!(item, UserContent::ToolResult(_))),
+        Message::System { .. } | Message::Assistant(_) => false,
+    }
+}
+
+/// Whether `content` is a cleared output, in either the skeleton form or the
+/// placeholder that preceded it.
 fn is_cleared(content: &[ToolResultContent]) -> bool {
-    matches!(content, [only] if only.as_text() == Some(ClearToolOutputs::PLACEHOLDER))
+    match content {
+        [only] => only.as_text().is_some_and(|text| {
+            text.starts_with(ClearToolOutputs::MARKER) || text == ClearToolOutputs::PLACEHOLDER
+        }),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
