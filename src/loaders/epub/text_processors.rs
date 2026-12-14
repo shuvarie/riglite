@@ -24,12 +24,6 @@ impl TextProcessor for RawTextProcessor {
 pub enum XmlProcessingError {
     #[error("XML parsing error: {0}")]
     Xml(#[from] quick_xml::Error),
-
-    #[error("Failed to unescape XML entity: {0}")]
-    Encoding(#[from] quick_xml::encoding::EncodingError),
-
-    #[error("Invalid UTF-8 sequence: {0}")]
-    Utf8(#[from] std::string::FromUtf8Error),
 }
 
 /// Strip markup while resolving predefined XML entities and numeric character references.
@@ -50,11 +44,11 @@ impl TextProcessor for StripXmlProcessor {
             let event = reader.read_event()?;
             match &event {
                 Event::Text(e) => {
-                    text.push_str(&e.decode()?);
+                    text.push_str(e);
                     continue;
                 }
                 Event::GeneralRef(e) => {
-                    let reference = format!("&{};", e.decode()?);
+                    let reference = format!("&{};", e.as_ref());
                     text.push_str(
                         &unescape_with(&reference, resolve_xml_entity)
                             .map_err(quick_xml::Error::from)?,
@@ -78,7 +72,7 @@ impl TextProcessor for StripXmlProcessor {
             // CDATA stays literal; markup resets text adjacency.
             match event {
                 Event::CData(e) => {
-                    let text = String::from_utf8(e.into_inner().into_owned())?;
+                    let text = e.into_inner().into_owned();
                     if !text.trim().is_empty() {
                         if last_was_text {
                             result.push(' ');

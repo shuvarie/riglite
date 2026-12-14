@@ -15,7 +15,7 @@ use std::path::PathBuf;
 /// Absolute path to `<workspace>/tests/data/<filename>`, anchored to this crate.
 pub(crate) fn fixture_path(filename: &str) -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/data")
+        .join("tests/data")
         .join(filename)
 }
 

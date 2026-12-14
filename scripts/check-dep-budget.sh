@@ -123,23 +123,23 @@ EOF
 # feature layered on the default set.
 declare -A CEILING=(
   [bedrock]=170
-  [candle]=191
-  [epub]=112
-  [fastembed]=233
-  [fastembed-hf-hub]=233
-  [fastembed-ort-download-binaries]=233
-  [gemini-grpc]=142
-  [native-tls]=137
-  [pdf]=132
-  [reqwest]=127
-  [reqwest-middleware-native-tls]=127
-  [reqwest-middleware-rustls]=127
-  [rmcp]=112
-  [rustls]=139
+  [candle]=201
+  [epub]=116
+  [fastembed]=191
+  [fastembed-hf-hub]=191
+  [fastembed-ort-download-binaries]=191
+  [gemini-grpc]=143
+  [native-tls]=140
+  [pdf]=135
+  [reqwest]=130
+  [reqwest-middleware-native-tls]=130
+  [reqwest-middleware-rustls]=130
+  [rmcp]=117
+  [rustls]=143
   [socks]=127
-  [test-utils]=104
-  [vertexai]=181
-  [websocket-backend]=112
+  [test-utils]=105
+  [vertexai]=194
+  [websocket-backend]=109
 )
 
 if [ "${1:-}" != "--quick" ]; then

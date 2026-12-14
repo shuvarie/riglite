@@ -192,8 +192,9 @@ convert_case = "0.11"
 divan = "0.1.15"
 dotenvy = "0.15"
 epub = "2"
-# 4.5: the `hf-hub-*` feature split rig-fastembed forwards.
-fastembed = { version = "4.5", default-features = false }
+# 7.8: the `onnx` and `onig` gates, and the `hf-hub-*` /
+# `ort-download-binaries-*` splits rig-fastembed's features forward.
+fastembed = { version = "7.8", default-features = false }
 fastrand = "2"
 futures = "0.3"
 futures-timer = "3"
@@ -208,21 +209,21 @@ google-cloud-aiplatform-v1 = { version = "1.8", default-features = false, featur
 http = "1"
 http-body = "1"
 httpdate = "1"
-httpmock = "0.8.2"
+httpmock = "0.9"
 # Decodes the JPEG frames of rig-candle's pose test and example.
 image = { version = "0.25.10", default-features = false }
 indexmap = "2"
 log = "0.4"
-lopdf = { version = "0.44", default-features = false, features = ["rayon"] }
+lopdf = { version = "0.48", default-features = false, features = ["rayon"] }
 memchr = "2"
 mime = "0.3"
 mime_guess = "2"
-opentelemetry = "0.32"
-opentelemetry-otlp = "0.32"
-opentelemetry_sdk = "0.32"
+opentelemetry = "0.33"
+opentelemetry-otlp = "0.33"
+opentelemetry_sdk = "0.33"
 ordered-float = "5"
 proc-macro2 = "1"
-quick-xml = "0.41"
+quick-xml = "0.42"
 quote = "1"
 redis = "1"
 reqwest = { version = "0.13", default-features = false }
@@ -247,8 +248,10 @@ textwrap = "0.16"
 thiserror = "2"
 tokio = "1"
 tokio-test = "0.4"
-tokio-tungstenite = { version = "0.29", default-features = false }
-tokenizers = { version = "0.22", default-features = false }
+tokio-tungstenite = { version = "0.30", default-features = false }
+# 0.23: the one version `candle-core` 0.11 and `fastembed` 7.8 both resolve to,
+# so a build with both features carries a single tokenizer.
+tokenizers = { version = "0.23", default-features = false }
 tonic = "0.14"
 tonic-prost = "0.14"
 tonic-prost-build = "0.14"
@@ -259,7 +262,7 @@ protoc-bin-vendored = "3"
 tracing = "0.1"
 # 0.2.5: `Instrumented<S>: Stream` under `futures-03` for futures 0.3 stable.
 tracing-futures = "0.2.5"
-tracing-opentelemetry = "0.33"
+tracing-opentelemetry = "0.34"
 tracing-subscriber = "0.3"
 uuid = "1"
 wasm-bindgen-futures = "0.4"
@@ -495,11 +498,30 @@ candle = [
   "dep:candle-transformers",
   "dep:safetensors",
   "dep:tokio",
+  # The request semaphore in `loader` is `tokio::sync`.
+  "tokio/sync",
   "dep:tokenizers",
 ]
-fastembed = ["dep:fastembed", "fastembed/hf-hub", "fastembed/ort-download-binaries"]
-fastembed-hf-hub = ["dep:fastembed", "fastembed/hf-hub"]
-fastembed-ort-download-binaries = ["dep:fastembed", "fastembed/ort-download-binaries"]
+# `fastembed` gates its ONNX runtime behind `onnx`, and its tokenizer needs one
+# of the two regex engines: upstream defaults supply both, so a
+# `default-features = false` consumer has to name them.
+fastembed = [
+  "dep:fastembed",
+  "fastembed/hf-hub",
+  "fastembed/ort-download-binaries",
+  "fastembed/onig",
+]
+fastembed-hf-hub = [
+  "dep:fastembed",
+  "fastembed/hf-hub",
+  "fastembed/onnx",
+  "fastembed/onig",
+]
+fastembed-ort-download-binaries = [
+  "dep:fastembed",
+  "fastembed/ort-download-binaries",
+  "fastembed/onig",
+]
 gemini-grpc = [
   "dep:prost",
   "dep:prost-reflect",

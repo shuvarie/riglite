@@ -20,7 +20,7 @@
 //! The root `rig` facade re-exports this crate as `riglite::fastembed` when one of
 //! its Fastembed features is enabled.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::{error::Error as StdError, fmt};
 
 use crate::driver::{Exchange, Local, Model, Opened, Opening, Step, Transport};
@@ -30,7 +30,7 @@ use crate::operation::Embedding;
 use crate::wire::Capabilities;
 pub use fastembed::EmbeddingModel as FastembedModel;
 #[cfg(feature = "fastembed-hf-hub")]
-use fastembed::InitOptions;
+use fastembed::TextInitOptions;
 use fastembed::{InitOptionsUserDefined, TextEmbedding, UserDefinedEmbeddingModel};
 
 /// Errors raised while resolving or initializing a Fastembed model.
@@ -85,9 +85,12 @@ pub fn text_embeddings(
 /// and width that spans and capabilities report, and the transport embeds
 /// with whatever it loaded. In-process execution reports no raw payload,
 /// usage, or request id.
+///
+/// `fastembed` embeds through `&mut` access to the ONNX session, so the shared
+/// model is behind a mutex: concurrent sends on one clone serialize.
 #[derive(Clone)]
 pub struct Fastembed {
-    embedder: Arc<TextEmbedding>,
+    embedder: Arc<Mutex<TextEmbedding>>,
 }
 
 impl Fastembed {
@@ -96,11 +99,11 @@ impl Fastembed {
     #[cfg(feature = "fastembed-hf-hub")]
     pub fn load(model: &FastembedModel) -> Result<Self, FastembedError> {
         let embedder = TextEmbedding::try_new(
-            InitOptions::new(model.to_owned()).with_show_download_progress(true),
+            TextInitOptions::new(model.to_owned()).with_show_download_progress(true),
         )
         .map_err(|err| FastembedError::Initialization(err.to_string()))?;
         Ok(Self {
-            embedder: Arc::new(embedder),
+            embedder: Arc::new(Mutex::new(embedder)),
         })
     }
 
@@ -127,7 +130,7 @@ impl Fastembed {
         )
         .map_err(|err| FastembedError::Initialization(err.to_string()))?;
         Ok(Self {
-            embedder: Arc::new(embedder),
+            embedder: Arc::new(Mutex::new(embedder)),
         })
     }
 }
@@ -137,7 +140,11 @@ impl Transport<Local<Embedding>> for Fastembed {
         let embedder = Arc::clone(&self.embedder);
         Opening::new(async move {
             let embedded = embedder
-                .embed(texts.iter().map(String::as_str).collect(), None)
+                // A panic during a previous embed poisons the lock, not the
+                // model: the session stays usable, so take the guard back.
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .embed(&texts, None)
                 .map(|vectors| {
                     let embeddings = texts
                         .into_iter()

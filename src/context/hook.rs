@@ -7,6 +7,7 @@ use crate::agent::agent::{
 use crate::agent::run::patch::RequestPatch;
 use crate::completion::Message;
 use crate::completion::Usage;
+use crate::wasm_compat::WasmCompatSend;
 
 use super::{Budget, TrimPlan, estimate};
 
@@ -213,7 +214,7 @@ impl AgentHook for ContextHook {
         &self,
         _ctx: &HookContext,
         event: ModelTurnFinished<'_>,
-    ) -> impl std::future::Future<Output = ModelTurnAction> + Send {
+    ) -> impl std::future::Future<Output = ModelTurnAction> + WasmCompatSend {
         let reported = event.usage.request_tokens();
         async move {
             // A provider that reports no input count leaves the anchor alone:

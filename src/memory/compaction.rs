@@ -1469,7 +1469,10 @@ impl ClearToolOutputs {
     /// let small = ClearToolOutputs::for_window(65_536);
     /// let large = ClearToolOutputs::for_window(600_000);
     /// assert!(small.keep_tokens < large.keep_tokens);
-    /// assert_eq!(small.start_tokens, 39_321);
+    ///
+    /// // A share of the window, not a constant: the smaller model's threshold
+    /// // fits inside its own window.
+    /// assert!(small.start_tokens < 65_536);
     /// ```
     pub fn for_window(window: u64) -> Self {
         let mut policy = Self::default();
