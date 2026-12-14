@@ -163,6 +163,16 @@ pub fn usable_window(window: u64, overhead: u64) -> u64 {
     window.saturating_sub(overhead).max(window / 2)
 }
 
+/// The tokens a pending completion needs kept free: `max_output_tokens`, capped
+/// at [`MAX_OUTPUT_RESERVE_PERCENT`] of the window. 0 when no completion is
+/// pending, or when the window is unknown and nothing can be said.
+pub fn output_reserve(window: u64, max_output_tokens: u64) -> u64 {
+    if window == 0 || max_output_tokens == 0 {
+        return 0;
+    }
+    max_output_tokens.min(percent_of(window, MAX_OUTPUT_RESERVE_PERCENT))
+}
+
 /// The tokens that must stay free before another round trip is worth
 /// attempting.
 ///
@@ -178,14 +188,7 @@ pub fn reserve(window: u64, max_output_tokens: u64) -> u64 {
     if window > LARGE_WINDOW_THRESHOLD {
         reserve = LARGE_WINDOW_RESERVE;
     }
-    if max_output_tokens > 0 {
-        let ceiling = percent_of(window, MAX_OUTPUT_RESERVE_PERCENT);
-        let wanted = max_output_tokens.min(ceiling);
-        if wanted > reserve {
-            reserve = wanted;
-        }
-    }
-    reserve
+    reserve.max(output_reserve(window, max_output_tokens))
 }
 
 /// Whether enough of the window is used that the next round trip is at risk.

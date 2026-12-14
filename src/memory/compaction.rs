@@ -37,8 +37,8 @@ mod plan;
 
 pub use budget::{
     DEFAULT_TAIL_TOKENS, MAX_TAIL_SHARE_PERCENT, MIN_TAIL_TOKENS, MIN_TAIL_TURNS,
-    checkpoint_output_budget, overhead, region_limit, reserve, should_compact, tail_budget,
-    tail_ceiling, usable_window,
+    checkpoint_output_budget, output_reserve, overhead, region_limit, reserve, should_compact,
+    tail_budget, tail_ceiling, usable_window,
 };
 pub use plan::{CutPolicy, WindowCut, plan_cut};
 

@@ -68,9 +68,9 @@ pub use compaction::{
     MIN_TAIL_TURNS, NearWindow, Summarized, Summarizer, SummaryCut, SummaryError, SummaryLimits,
     SummaryPlan, SummaryPrompts, SummaryState, TrackArgument, TrackedSet, Uncompacted, UndoError,
     WindowCut, apply_summary, checkpoint_output_budget, estimate_tokens, is_output_notes,
-    known_limits, overhead, plan_cut, region_limit, reserve, should_compact, summarized_in_log,
-    summarized_prefix, summary_author, summary_in, summary_state, tail_budget, tail_ceiling,
-    undo_summary, usable_window,
+    known_limits, output_reserve, overhead, plan_cut, region_limit, reserve, should_compact,
+    summarized_in_log, summarized_prefix, summary_author, summary_in, summary_state, tail_budget,
+    tail_ceiling, undo_summary, usable_window,
 };
 pub use format::{FORMAT, LogRewrite, Repair, SESSION, SessionError, Stamp};
 pub use listing::read_conversation;
