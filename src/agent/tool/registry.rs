@@ -19,8 +19,8 @@ use crate::{
     error::{ErrorKind, ErrorReport},
     message::ToolName,
     tool::{
-        DynamicTool, LivenessFn, Tool, ToolContext, ToolEmbedding, ToolExecutionError, ToolOutput,
-        ToolResult, tool_definition,
+        DynamicTool, LivenessFn, Scheduling, Tool, ToolContext, ToolEmbedding, ToolExecutionError,
+        ToolOutput, ToolResult, tool_definition,
     },
     wasm_compat::WasmBoxedFuture,
 };
@@ -38,6 +38,7 @@ pub struct RegisteredTool {
     key: Key<family::Tool>,
     handler: ErasedHandler,
     liveness: Option<LivenessFn>,
+    scheduling: Scheduling,
 }
 
 impl std::fmt::Debug for RegisteredTool {
@@ -57,11 +58,13 @@ impl RegisteredTool {
         T: Tool + 'static,
     {
         let definition = tool_definition(&tool);
+        let scheduling = tool.scheduling();
         Self::from_parts(
             definition,
             None,
             ErasedHandler::new(ToolAdapter::new(tool)),
             None,
+            scheduling,
         )
     }
 
@@ -74,18 +77,20 @@ impl RegisteredTool {
         let adapter = ToolAdapter::retrievable(tool)?;
         let definition = tool_definition(adapter.tool());
         let embedding = adapter.embedding().cloned();
+        let scheduling = adapter.tool().scheduling();
         Ok(Self::from_parts(
             definition,
             embedding,
             ErasedHandler::new(adapter),
             None,
+            scheduling,
         ))
     }
 
     /// Register a runtime-defined tool.
     pub fn from_dynamic(tool: DynamicTool) -> Self {
-        let (definition, handler, liveness) = tool.into_parts();
-        Self::from_parts(definition, None, handler, liveness)
+        let (definition, handler, liveness, scheduling) = tool.into_parts();
+        Self::from_parts(definition, None, handler, liveness, scheduling)
     }
 
     /// This registration as a runtime-defined tool: its definition,
@@ -95,6 +100,7 @@ impl RegisteredTool {
     pub fn into_dynamic(self) -> DynamicTool {
         let definition = (*self.definition).clone();
         let liveness = self.liveness.clone();
+        let scheduling = self.scheduling;
         let tool = DynamicTool::new_with_context(
             definition.name.clone(),
             definition.description.clone(),
@@ -103,7 +109,8 @@ impl RegisteredTool {
                 dispatch_registered(self.clone(), context, arguments)
             },
         )
-        .with_annotations(definition.annotations.clone());
+        .with_annotations(definition.annotations.clone())
+        .with_scheduling(scheduling);
         match liveness {
             Some(liveness) => tool.with_liveness(move || liveness()),
             None => tool,
@@ -150,6 +157,7 @@ impl RegisteredTool {
             key: Key::new_unchecked(descriptor.key),
             handler: ErasedHandler::new(handler),
             liveness: None,
+            scheduling: Scheduling::Pooled,
         })
     }
 
@@ -164,6 +172,7 @@ impl RegisteredTool {
         embedding: Option<ToolEmbeddingDescriptor>,
         handler: ErasedHandler,
         liveness: Option<LivenessFn>,
+        scheduling: Scheduling,
     ) -> Self {
         let key = Key::new_unchecked(tool_key(&definition.name));
         Self {
@@ -172,7 +181,13 @@ impl RegisteredTool {
             key,
             handler,
             liveness,
+            scheduling,
         }
+    }
+
+    /// How this tool's calls are scheduled within one reply's batch.
+    pub fn scheduling(&self) -> Scheduling {
+        self.scheduling
     }
 
     /// Serve this registration under `key` instead of the default

@@ -21,7 +21,9 @@ use crate::{
     wasm_compat::{WasmBoxedFuture, WasmCompatSend, WasmCompatSync},
 };
 
-use super::{IntoToolOutput, ToolContext, ToolExecutionError, ToolOutput, ToolResult, Touches};
+use super::{
+    IntoToolOutput, Scheduling, ToolContext, ToolExecutionError, ToolOutput, ToolResult, Touches,
+};
 
 /// A typed LLM tool.
 ///
@@ -177,6 +179,13 @@ pub trait Tool: Sized + WasmCompatSend + WasmCompatSync {
         Touches::from_annotations(&self.annotations())
     }
 
+    /// How the calls of this tool are scheduled within one reply's batch:
+    /// [`Scheduling::Pooled`] unless the tool's work outlasts — and must not
+    /// hold up — its siblings.
+    fn scheduling(&self) -> Scheduling {
+        Scheduling::Pooled
+    }
+
     /// Normalize a typed author-facing error for runtime policy and telemetry.
     ///
     /// The default preserves concrete sources for operators and exposes safe
@@ -256,6 +265,7 @@ pub struct DynamicTool {
     definition: ToolDefinition,
     callback: Arc<dyn ToolCallback>,
     liveness: Option<LivenessFn>,
+    scheduling: Scheduling,
 }
 
 impl DynamicTool {
@@ -296,6 +306,7 @@ impl DynamicTool {
             definition: ToolDefinition::new(name, description, parameters),
             callback: Arc::new(callback),
             liveness: None,
+            scheduling: Scheduling::Pooled,
         }
     }
 
@@ -303,6 +314,18 @@ impl DynamicTool {
     pub fn with_annotations(mut self, annotations: ToolAnnotations) -> Self {
         self.definition.annotations = annotations;
         self
+    }
+
+    /// The same tool, stating how its calls are scheduled within one reply's
+    /// batch.
+    pub fn with_scheduling(mut self, scheduling: Scheduling) -> Self {
+        self.scheduling = scheduling;
+        self
+    }
+
+    /// How the tool's calls are scheduled within one reply's batch.
+    pub fn scheduling(&self) -> Scheduling {
+        self.scheduling
     }
 
     /// Attach a liveness probe.
@@ -324,20 +347,29 @@ impl DynamicTool {
         self.definition.clone()
     }
 
-    /// Consumes the tool into its definition, its erased handler, and its
-    /// optional liveness probe.
-    pub fn into_parts(self) -> (ToolDefinition, ErasedHandler, Option<LivenessFn>) {
+    /// Consumes the tool into its definition, its erased handler, its
+    /// optional liveness probe, and its scheduling.
+    pub fn into_parts(
+        self,
+    ) -> (
+        ToolDefinition,
+        ErasedHandler,
+        Option<LivenessFn>,
+        Scheduling,
+    ) {
         let Self {
             definition,
             callback,
             liveness,
+            scheduling,
         } = self;
         let handler = ErasedHandler::new(Self {
             definition: definition.clone(),
             callback,
             liveness: None,
+            scheduling,
         });
-        (definition, handler, liveness)
+        (definition, handler, liveness, scheduling)
     }
 
     /// Runs the tool on JSON `args` with an empty [`ToolContext`], as
