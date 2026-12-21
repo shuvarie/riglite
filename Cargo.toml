@@ -87,46 +87,6 @@ features = [
 ]
 rustdoc-args = ["--cfg", "docsrs"]
 
-[workspace]
-resolver = "3"
-members = [
-    ".",
-    # The examples are unpublished packages of their own; each `publish = false`.
-    "examples/*",
-]
-exclude = [
-    # Data/infra dirs under examples/ that are not Cargo packages.
-    "examples/documents",
-    "examples/otel",
-]
-# A bare `cargo nextest run` resolves the default set, and every `crates/*`
-# unit test once ran in no CI step because nothing named it (#2258). The
-# library is the default member; the examples stay opt-in.
-default-members = ["."]
-
-[workspace.lints.clippy]
-dbg_macro = "forbid"
-await_holding_lock = "deny"
-await_holding_refcell_ref = "deny"
-expect_used = "deny"
-expect_fun_call = "deny"
-indexing_slicing = "deny"
-panic = "deny"
-panic_in_result_fn = "deny"
-todo = "forbid"
-unimplemented = "forbid"
-unreachable = "deny"
-unwrap_used = "deny"
-
-# Size and shape heuristics, not correctness: in this tree each one only ever
-# produced a suppression, a box inside a public enum variant, or a type alias
-# that shortened a signature instead of naming a concept.
-large_enum_variant = "allow"
-result_large_err = "allow"
-type_complexity = "allow"
-too_many_arguments = "allow"
-should_implement_trait = "allow"
-
 # Line tables keep file and line numbers in backtraces of workspace code while
 # emitting far less debuginfo, so linking the test binaries is faster.
 [profile.dev]
@@ -141,134 +101,6 @@ debug = false
 lto = true
 opt-level = "s"
 
-
-[workspace.package]
-version = "0.48.0"
-edition = "2024"
-# The toolchain in rust-toolchain.toml, the only one CI builds with.
-rust-version = "1.97.1"
-
-[workspace.dependencies]
-# Every requirement below is a FLOOR, not a pin: `tokio = "1"` means `^1`,
-# and a downstream resolves anywhere inside that range — usually to whatever
-# its own lockfile already holds. So each floor is the lowest version rig's
-# own code needs, to the best it can be verified: a bare major (or `0.minor`)
-# where rig uses only long-stable API, and `major.minor[.patch]` only where a
-# feature or API rig relies on first appeared (each such floor says which).
-# Do not raise a floor because a newer release exists — Dependabot is
-# configured (`versioning-strategy: increase-if-necessary`) to move only
-# `Cargo.lock` for in-range releases, and every rig release used to ship the
-# raised floors, forcing downstream users to `cargo update` a dozen crates
-# just to take a point release (#2195). Raise a floor when rig starts using
-# an API the old floor lacks, and say so in the changelog.
-# `scripts/check-dependency-floors.py` downgrades every direct dependency to
-# its floor and builds the workspace, so a floor that has silently rotted fails
-# there rather than downstream. It is a manual check: it rewrites the whole
-# lockfile, which is minutes of work, so CI does not run it.
-#
-# The library is the workspace-root package; examples depend on it via
-# `rig.workspace = true` (add per-example features at the use site).
-riglite = { path = ".", version = "=0.48.0" }
-anyhow = "1"
-assert_fs = "1"
-async-stream = "0.3"
-axum = "0.8"
-aws-config = { version = "1", default-features = false }
-# 1.124: `OutputConfig`/`ServiceTier`/citations types rig-bedrock maps.
-aws-sdk-bedrockruntime = { version = "1.124", default-features = false }
-aws-smithy-eventstream = "0.61"
-aws-smithy-http-client = { version = "1", default-features = false }
-aws-smithy-runtime-api = "1"
-aws-smithy-types = "1"
-base64 = "0.23.1"
-bytes = "1"
-candle-core = "0.11"
-candle-nn = "0.11"
-candle-transformers = "0.11"
-chrono = "0.4"
-convert_case = "0.11"
-# Benchmarks (`benches/`, compiled in CI, never run there). 0.1.15: timings
-# net of the allocation counter (`AllocProfiler`).
-divan = "0.1.15"
-dotenvy = "0.15"
-epub = "2"
-# 7.8: the `onnx` and `onig` gates, and the `hf-hub-*` /
-# `ort-download-binaries-*` splits rig-fastembed's features forward.
-fastembed = { version = "7.8", default-features = false }
-fastrand = "2"
-futures = "0.3"
-futures-timer = "3"
-glob = "0.3"
-google-cloud-auth = "1"
-google-cloud-gax = "1"
-# 1.7: `ThinkingLevel`, `ImageConfig`, `FunctionResponse{Blob,FileData}`.
-# 1.8: `generate_content_response::UsageMetadata::tool_use_prompt_tokens_details`.
-google-cloud-aiplatform-v1 = { version = "1.8", default-features = false, features = [
-    "prediction-service",
-] }
-http = "1"
-http-body = "1"
-httpdate = "1"
-httpmock = "0.9"
-# Decodes the JPEG frames of rig-candle's pose test and example.
-image = { version = "0.25.10", default-features = false }
-indexmap = "2"
-log = "0.4"
-lopdf = { version = "0.48", default-features = false, features = ["rayon"] }
-memchr = "2"
-mime = "0.3"
-mime_guess = "2"
-opentelemetry = "0.33"
-opentelemetry-otlp = "0.33"
-opentelemetry_sdk = "0.33"
-ordered-float = "5"
-proc-macro2 = "1"
-quick-xml = "0.42"
-quote = "1"
-redis = "1"
-reqwest = { version = "0.13", default-features = false }
-reqwest-middleware = { version = "0.5", default-features = false }
-reqwest-retry = "0.9"
-rmcp = "3.9"
-url = "2"
-schemars = "1"
-serde = "1"
-serde_yaml = "0.9"
-# 1.0.54: the `float_roundtrip` feature.
-serde_json = "1.0.54"
-safetensors = "0.8"
-sha2 = "0.11.1"
-serde_path_to_error = "0.1"
-# 0.8.3: `Engine::new_sandboxed` and the thread state controller rig-steel uses.
-# At least 3.2.5: earlier releases no longer build against the newest
-# `surrealdb-core` their requirement accepts.
-syn = "3"
-term_size = "0.3"
-textwrap = "0.16"
-thiserror = "2"
-tokio = "1"
-tokio-test = "0.4"
-tokio-tungstenite = { version = "0.30", default-features = false }
-# 0.23: the one version `candle-core` 0.11 and `fastembed` 7.8 both resolve to,
-# so a build with both features carries a single tokenizer.
-tokenizers = { version = "0.23", default-features = false }
-tonic = "0.14"
-tonic-prost = "0.14"
-tonic-prost-build = "0.14"
-prost = "0.14"
-prost-reflect = { version = "0.16", features = ["serde"] }
-prost-types = "0.14"
-protoc-bin-vendored = "3"
-tracing = "0.1"
-# 0.2.5: `Instrumented<S>: Stream` under `futures-03` for futures 0.3 stable.
-tracing-futures = "0.2.5"
-tracing-opentelemetry = "0.34"
-tracing-subscriber = "0.3"
-uuid = "1"
-wasm-bindgen-futures = "0.4"
-wasm-bindgen = "0.2"
-web-time = "1"
-webpki-root-certs = "1"
 
 [lints]
 workspace = true
@@ -538,6 +370,14 @@ vertexai = [
 typesafeai = []
 rmcp = ["dep:rmcp", "dep:tokio"]
 
+[[bench]]
+name = "vector_search"
+harness = false
+
+[[bench]]
+name = "session"
+harness = false
+
 # One binary per suite tree: each `tests/<area>/main.rs` declares its suites.
 [[test]]
 name = "engine"
@@ -580,14 +420,6 @@ name = "rmcp"
 path = "tests/rmcp/main.rs"
 required-features = ["rmcp"]
 
-[[bench]]
-name = "vector_search"
-harness = false
-
-[[bench]]
-name = "session"
-harness = false
-
 # Its own process even under `cargo test`: it asserts the calling thread has no
 # tokio runtime, which another suite in a shared binary could break.
 [[test]]
@@ -598,3 +430,172 @@ required-features = ["websocket-backend"]
 name = "off_runtime_ownership"
 path = "tests/off_runtime_ownership.rs"
 required-features = ["websocket-backend"]
+
+[workspace]
+resolver = "3"
+members = [
+    ".",
+    # The examples are unpublished packages of their own; each `publish = false`.
+    "examples/*",
+]
+exclude = [
+    # Data/infra dirs under examples/ that are not Cargo packages.
+    "examples/documents",
+    "examples/otel",
+]
+# A bare `cargo nextest run` resolves the default set, and every `crates/*`
+# unit test once ran in no CI step because nothing named it (#2258). The
+# library is the default member; the examples stay opt-in.
+default-members = ["."]
+
+[workspace.package]
+version = "0.48.0"
+edition = "2024"
+# The toolchain in rust-toolchain.toml, the only one CI builds with.
+rust-version = "1.97.1"
+
+[workspace.dependencies]
+# Every requirement below is a FLOOR, not a pin: `tokio = "1"` means `^1`,
+# and a downstream resolves anywhere inside that range — usually to whatever
+# its own lockfile already holds. So each floor is the lowest version rig's
+# own code needs, to the best it can be verified: a bare major (or `0.minor`)
+# where rig uses only long-stable API, and `major.minor[.patch]` only where a
+# feature or API rig relies on first appeared (each such floor says which).
+# Do not raise a floor because a newer release exists — Dependabot is
+# configured (`versioning-strategy: increase-if-necessary`) to move only
+# `Cargo.lock` for in-range releases, and every rig release used to ship the
+# raised floors, forcing downstream users to `cargo update` a dozen crates
+# just to take a point release (#2195). Raise a floor when rig starts using
+# an API the old floor lacks, and say so in the changelog.
+# `scripts/check-dependency-floors.py` downgrades every direct dependency to
+# its floor and builds the workspace, so a floor that has silently rotted fails
+# there rather than downstream. It is a manual check: it rewrites the whole
+# lockfile, which is minutes of work, so CI does not run it.
+#
+# The library is the workspace-root package; examples depend on it via
+# `rig.workspace = true` (add per-example features at the use site).
+riglite = { path = ".", version = "=0.48.0" }
+anyhow = "1"
+assert_fs = "1"
+async-stream = "0.3"
+axum = "0.8"
+aws-config = { version = "1", default-features = false }
+# 1.124: `OutputConfig`/`ServiceTier`/citations types rig-bedrock maps.
+aws-sdk-bedrockruntime = { version = "1.124", default-features = false }
+aws-smithy-eventstream = "0.61"
+aws-smithy-http-client = { version = "1", default-features = false }
+aws-smithy-runtime-api = "1"
+aws-smithy-types = "1"
+base64 = "0.23.1"
+bytes = "1"
+candle-core = "0.11"
+candle-nn = "0.11"
+candle-transformers = "0.11"
+chrono = "0.4"
+convert_case = "0.11"
+# Benchmarks (`benches/`, compiled in CI, never run there). 0.1.15: timings
+# net of the allocation counter (`AllocProfiler`).
+divan = "0.1.15"
+dotenvy = "0.15"
+epub = "2"
+# 7.8: the `onnx` and `onig` gates, and the `hf-hub-*` /
+# `ort-download-binaries-*` splits rig-fastembed's features forward.
+fastembed = { version = "7.8", default-features = false }
+fastrand = "2"
+futures = "0.3"
+futures-timer = "3"
+glob = "0.3"
+google-cloud-auth = "1"
+google-cloud-gax = "1"
+# 1.7: `ThinkingLevel`, `ImageConfig`, `FunctionResponse{Blob,FileData}`.
+# 1.8: `generate_content_response::UsageMetadata::tool_use_prompt_tokens_details`.
+google-cloud-aiplatform-v1 = { version = "1.8", default-features = false, features = [
+    "prediction-service",
+] }
+http = "1"
+http-body = "1"
+httpdate = "1"
+httpmock = "0.9"
+# Decodes the JPEG frames of rig-candle's pose test and example.
+image = { version = "0.25.10", default-features = false }
+indexmap = "2"
+log = "0.4"
+lopdf = { version = "0.48", default-features = false, features = ["rayon"] }
+memchr = "2"
+mime = "0.3"
+mime_guess = "2"
+opentelemetry = "0.33"
+opentelemetry-otlp = "0.33"
+opentelemetry_sdk = "0.33"
+ordered-float = "5"
+proc-macro2 = "1"
+quick-xml = "0.42"
+quote = "1"
+redis = "1"
+reqwest = { version = "0.13", default-features = false }
+reqwest-middleware = { version = "0.5", default-features = false }
+reqwest-retry = "0.9"
+rmcp = "3.9"
+url = "2"
+schemars = "1"
+serde = "1"
+serde_yaml = "0.9"
+# 1.0.54: the `float_roundtrip` feature.
+serde_json = "1.0.54"
+safetensors = "0.8"
+sha2 = "0.11.1"
+serde_path_to_error = "0.1"
+# 0.8.3: `Engine::new_sandboxed` and the thread state controller rig-steel uses.
+# At least 3.2.5: earlier releases no longer build against the newest
+# `surrealdb-core` their requirement accepts.
+syn = "3"
+term_size = "0.3"
+textwrap = "0.16"
+thiserror = "2"
+tokio = "1"
+tokio-test = "0.4"
+tokio-tungstenite = { version = "0.30", default-features = false }
+# 0.23: the one version `candle-core` 0.11 and `fastembed` 7.8 both resolve to,
+# so a build with both features carries a single tokenizer.
+tokenizers = { version = "0.23", default-features = false }
+tonic = "0.14"
+tonic-prost = "0.14"
+tonic-prost-build = "0.14"
+prost = "0.14"
+prost-reflect = { version = "0.16", features = ["serde"] }
+prost-types = "0.14"
+protoc-bin-vendored = "3"
+tracing = "0.1"
+# 0.2.5: `Instrumented<S>: Stream` under `futures-03` for futures 0.3 stable.
+tracing-futures = "0.2.5"
+tracing-opentelemetry = "0.34"
+tracing-subscriber = "0.3"
+uuid = "1"
+wasm-bindgen-futures = "0.4"
+wasm-bindgen = "0.2"
+web-time = "1"
+webpki-root-certs = "1"
+
+
+[workspace.lints.clippy]
+dbg_macro = "forbid"
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+expect_used = "deny"
+expect_fun_call = "deny"
+indexing_slicing = "deny"
+panic = "deny"
+panic_in_result_fn = "deny"
+todo = "forbid"
+unimplemented = "forbid"
+unreachable = "deny"
+unwrap_used = "deny"
+
+# Size and shape heuristics, not correctness: in this tree each one only ever
+# produced a suppression, a box inside a public enum variant, or a type alias
+# that shortened a signature instead of naming a concept.
+large_enum_variant = "allow"
+result_large_err = "allow"
+type_complexity = "allow"
+too_many_arguments = "allow"
+should_implement_trait = "allow"
