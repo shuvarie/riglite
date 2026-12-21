@@ -5713,3 +5713,60 @@ async fn unbounded_tool_starts_beside_a_serialized_batch() {
         "results still commit in call order"
     );
 }
+
+/// A tool reads the id of the call it is serving off its inbound context: a
+/// tool whose work outlives its batch labels what it publishes by that id.
+#[tokio::test]
+async fn tool_reads_the_call_id_it_serves() {
+    use crate::message::{CallId, ToolName};
+    use crate::tool::{DynamicTool, ToolContext};
+
+    let echo = DynamicTool::new_with_context(
+        ToolName::new("echo_call_id").expect("name"),
+        "Echoes the id of the call it serves.",
+        json!({ "type": "object" }),
+        |context: &mut ToolContext, _args| {
+            Box::pin(async move {
+                let id = context
+                    .get::<CallId>()?
+                    .ok_or_else(|| crate::tool::ToolContextError::Missing("rig.call_id"))?;
+                Ok(crate::tool::ToolOutput::text(id.to_string()))
+            })
+        },
+    );
+
+    let model = MockCompletionModel::from_turns([
+        MockTurn::from_contents([named_tool_call_content("tc-42", "echo_call_id", json!({}))]),
+        MockTurn::text("done"),
+    ]);
+    let response = AgentBuilder::new(model)
+        .dynamic_tool(echo)
+        .build()
+        .prompt("go")
+        .max_turns(3)
+        .run()
+        .await
+        .expect("run should succeed");
+
+    let answers: Vec<String> = response
+        .messages
+        .iter()
+        .flat_map(|message| match message {
+            Message::User { content } => content
+                .iter()
+                .filter_map(|item| match item {
+                    UserContent::ToolResult(result) => result
+                        .content
+                        .iter()
+                        .filter_map(|part| part.as_text().map(str::to_owned))
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .next(),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(answers, vec!["tc-42".to_string()]);
+}

@@ -1769,7 +1769,11 @@ pub(crate) async fn dispatch_tool_call(
     // The context the tool runs with travels beside the effect, never in it
     // (format 5): the hooks see it on the event, the dispatch carries it to the
     // tool's sink, and what the tool published comes back the same way.
-    let inbound = runner.tool_context.for_dispatch();
+    let mut inbound = runner.tool_context.for_dispatch();
+    // The call's identity travels in the tool's inbound context, so a tool
+    // whose work outlives the batch (a delegate handing a task to another
+    // agent) can label what it publishes by the call it answers.
+    let _ = inbound.insert(call_id.clone());
     let (scope, denied) = match DispatchScope::open(runner, ctx, kind, Some((call_id, &inbound)))
         .await
     {
