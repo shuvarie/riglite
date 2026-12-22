@@ -28,16 +28,17 @@ use super::{
     hook::Stop,
     hook::{
         AgentHook, CompletionCallAction, CompletionCallEvent, HookContext, HookStack,
-        InvalidToolCallAction, ModelSelection, ModelSelectionAction, ModelTurnAction,
-        ModelTurnFinished, ObservationAction, OutcomeAction, ReasoningDelta, RunSettled, RunStart,
-        RunStartAction, SettledOutcome, StepEventKind, TextDelta, ToolCallDelta,
+        InvalidToolCallAction, InvalidToolCallContext, ModelSelection, ModelSelectionAction,
+        ModelTurnAction, ModelTurnFinished, ObservationAction, OutcomeAction, ReasoningDelta,
+        RunSettled, RunStart, RunStartAction, SettledOutcome, StepEventKind, TextDelta,
+        ToolCallDelta,
     },
     runner::AgentRunner,
     telemetry::{build_chat_span, new_execute_tool_span},
 };
 use crate::agent::run::{
-    AgentRun, AgentRunStep, ExecCall, ModelTurn, ModelTurnOutcome, PendingToolCall, ToolAnswer,
-    UnhandledInvalidToolCall,
+    AgentRun, AgentRunStep, ExecCall, MalformedCall, ModelTurn, ModelTurnOutcome, PendingToolCall,
+    ToolAnswer, UnhandledInvalidToolCall,
     response::{CompletionCall, PromptResponse, finalize_output_tool_choice},
     streamed::{StreamedResolution, StreamedTurnAssembler, StreamedTurnEvent},
     transcript::choice_text,
@@ -47,6 +48,7 @@ use crate::agent::{
     streaming::{Item, Part, StreamEvent},
     tool::{ToolCatalog, ToolResult},
 };
+use crate::tool::Scheduling;
 use dispatch::{CompletionScope, DispatchScope, model_step};
 use projection::{ProjectedItems, committed_stream_items};
 
@@ -579,40 +581,56 @@ where
         let mut first_error: Option<(usize, ToolExit)> = None;
 
         {
-            // Bounded by `tool_concurrency` (`0`/`1` poll strictly in call
-            // order, giving sequential fail-fast). A shared `terminating`
-            // flag makes a not-yet-started sibling skip (its side effect never
-            // runs) once any sibling terminates, while in-flight siblings are
-            // drained so the lowest call-index terminator wins and no task is left
-            // detached.
+            // Pooled calls are bounded by `tool_concurrency` (`0`/`1` poll
+            // strictly in call order, giving sequential fail-fast); calls to a
+            // tool scheduled `Unbounded` start with the batch and run beside
+            // them, never waiting for — or holding — a slot. A shared
+            // `terminating` flag makes a not-yet-started sibling skip (its side
+            // effect never runs) once any sibling terminates, while in-flight
+            // siblings are drained so the lowest call-index terminator wins and
+            // no task is left detached.
+            // One batch entry: the call as it will run (or the malformed call
+            // its hook decides), the span it reports under, and the journalled
+            // effect that answers it without running.
+            type Prepared = (
+                Result<ExecCall, (MalformedCall, InvalidToolCallContext)>,
+                tracing::Span,
+                Option<crate::checkpoint::ToolEffect>,
+            );
+            let prepared: Vec<Prepared> = prepared;
+            let (pooled, unbounded): (Vec<_>, Vec<_>) =
+                prepared
+                    .into_iter()
+                    .enumerate()
+                    .partition(|(_, (call, _, _))| match call {
+                        Ok(call) => tool_snapshot
+                            .get(call.tool_call().function.name.as_str())
+                            .is_none_or(|tool| tool.scheduling() == Scheduling::Pooled),
+                        Err(_) => true,
+                    });
+            let unbounded_bound = unbounded.len().max(1);
             let terminating = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let unordered = stream::iter(prepared.into_iter().enumerate())
-                .map(|(index, (call, span, replay))| {
-                    let tool_snapshot = &tool_snapshot;
-                    let terminating = terminating.clone();
-                    async move {
-                        // `None` marks a dropped (never-started) sibling.
-                        if terminating.load(std::sync::atomic::Ordering::SeqCst) {
-                            return (index, None);
-                        }
-                        let outcome = match call {
-                            Ok(call) => match replay {
-                                // Answered from the journal: no hook fires and
-                                // no body runs, so the call is not reported as
-                                // executed.
-                                Some(effect) => Ok(SettledCall {
-                                    answer: call.replay(effect.result),
-                                    ran: None,
-                                    recorded: None,
-                                }),
-                                None => {
-                                    let model_call = call.tool_call().clone();
-                                    run_single_tool(
-                                        runner,
-                                        hook_ctx,
-                                        tool_snapshot,
-                                        call.tool_call(),
-                                    )
+            let settle = |(index, (call, span, replay)): (usize, Prepared)| {
+                let tool_snapshot = &tool_snapshot;
+                let terminating = terminating.clone();
+                async move {
+                    // `None` marks a dropped (never-started) sibling.
+                    if terminating.load(std::sync::atomic::Ordering::SeqCst) {
+                        return (index, None);
+                    }
+                    let outcome = match call {
+                        Ok(call) => match replay {
+                            // Answered from the journal: no hook fires and
+                            // no body runs, so the call is not reported as
+                            // executed.
+                            Some(effect) => Ok(SettledCall {
+                                answer: call.replay(effect.result),
+                                ran: None,
+                                recorded: None,
+                            }),
+                            None => {
+                                let model_call = call.tool_call().clone();
+                                run_single_tool(runner, hook_ctx, tool_snapshot, call.tool_call())
                                     .await
                                     .map(|outcome| {
                                         // Only a call whose body ran is an
@@ -634,27 +652,32 @@ where
                                             ran: outcome.executed,
                                         }
                                     })
-                                }
-                            },
-                            Err((call, context)) => {
-                                let action = runner
-                                    .config
-                                    .hooks
-                                    .on_invalid_tool_call(hook_ctx, &context)
-                                    .await;
-                                Ok(SettledCall {
-                                    answer: call.answer(action),
-                                    ran: None,
-                                    recorded: None,
-                                })
                             }
-                        };
-                        (index, Some(outcome))
-                    }
-                    .instrument(span)
-                })
+                        },
+                        Err((call, context)) => {
+                            let action = runner
+                                .config
+                                .hooks
+                                .on_invalid_tool_call(hook_ctx, &context)
+                                .await;
+                            Ok(SettledCall {
+                                answer: call.answer(action),
+                                ran: None,
+                                recorded: None,
+                            })
+                        }
+                    };
+                    (index, Some(outcome))
+                }
+                .instrument(span)
+            };
+            let pooled_stream = stream::iter(pooled)
+                .map(&settle)
                 .buffer_unordered(runner.concurrency.max(1));
-            futures::pin_mut!(unordered);
+            let unbounded_stream = stream::iter(unbounded)
+                .map(&settle)
+                .buffer_unordered(unbounded_bound);
+            let mut unordered = stream::select(pooled_stream, unbounded_stream);
 
             while let Some((index, outcome)) = unordered.next().await {
                 // A dropped sibling records nothing.
@@ -1746,7 +1769,11 @@ pub(crate) async fn dispatch_tool_call(
     // The context the tool runs with travels beside the effect, never in it
     // (format 5): the hooks see it on the event, the dispatch carries it to the
     // tool's sink, and what the tool published comes back the same way.
-    let inbound = runner.tool_context.for_dispatch();
+    let mut inbound = runner.tool_context.for_dispatch();
+    // The call's identity travels in the tool's inbound context, so a tool
+    // whose work outlives the batch (a delegate handing a task to another
+    // agent) can label what it publishes by the call it answers.
+    let _ = inbound.insert(call_id.clone());
     let (scope, denied) = match DispatchScope::open(runner, ctx, kind, Some((call_id, &inbound)))
         .await
     {

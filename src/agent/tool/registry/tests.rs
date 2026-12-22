@@ -342,3 +342,69 @@ async fn dispatch_logs_the_tool_name_but_not_its_arguments() {
         "arguments leaked into the logs: {events:?}"
     );
 }
+
+/// The scheduling hint travels with the registration: read off a typed tool's
+/// `Tool::scheduling`, kept through `from_dynamic`/`into_dynamic`, and never
+/// invented for a tool that states nothing.
+#[test]
+fn scheduling_hint_survives_registration_and_conversion() {
+    use crate::message::ToolName;
+
+    /// A tool whose work hands off to another agent: never held behind its
+    /// siblings.
+    struct Delegate;
+
+    impl Tool for Delegate {
+        const NAME: &'static str = "delegate";
+        type Error = ToolExecutionError;
+        type Args = serde_json::Value;
+        type Output = String;
+
+        fn description(&self) -> String {
+            "Hands a task to another agent.".to_string()
+        }
+
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({ "type": "object" })
+        }
+
+        fn scheduling(&self) -> Scheduling {
+            Scheduling::Unbounded
+        }
+
+        async fn call(
+            &self,
+            _context: &mut ToolContext,
+            _args: Self::Args,
+        ) -> Result<Self::Output, Self::Error> {
+            Ok(String::new())
+        }
+    }
+
+    assert_eq!(
+        RegisteredTool::from_tool(Echo).scheduling(),
+        Scheduling::Pooled,
+        "a tool that states nothing keeps the batch's bound"
+    );
+    assert_eq!(
+        RegisteredTool::from_tool(Delegate).scheduling(),
+        Scheduling::Unbounded
+    );
+
+    let dynamic = DynamicTool::new(
+        ToolName::new("delegate").expect("name"),
+        "Hands a task to another agent.",
+        serde_json::json!({ "type": "object" }),
+        |_args| Box::pin(async { Ok(ToolOutput::text("done")) }),
+    )
+    .with_scheduling(Scheduling::Unbounded);
+    assert_eq!(dynamic.scheduling(), Scheduling::Unbounded);
+
+    let registered = RegisteredTool::from_dynamic(dynamic);
+    assert_eq!(registered.scheduling(), Scheduling::Unbounded);
+    assert_eq!(
+        registered.into_dynamic().scheduling(),
+        Scheduling::Unbounded,
+        "converting back keeps the hint"
+    );
+}

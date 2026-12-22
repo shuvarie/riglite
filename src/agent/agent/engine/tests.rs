@@ -5604,3 +5604,169 @@ async fn resume_of_a_part_answered_batch_runs_only_the_unanswered_call() {
     assert_eq!(second.call.to_string(), "tc2");
     assert!(!second.is_error, "tc2 ran: {second:?}");
 }
+
+/// An assistant tool call to a named tool: the same wire conversion
+/// [`tool_call_content`] gives `add`.
+fn named_tool_call_content(id: &str, name: &str, args: serde_json::Value) -> AssistantContent {
+    AssistantContent::ToolCall(MessageToolCall::from_wire(
+        id,
+        ToolFunction::new(
+            crate::message::ToolName::new(name.to_string()).expect("tool name"),
+            args,
+        ),
+    ))
+}
+
+/// A tool scheduled [`Scheduling::Unbounded`] starts with its batch even when
+/// the batch is serialized (`tool_concurrency(1)`): the pooled call here cannot
+/// finish until the unbounded one has run, so a batch that queued the
+/// unbounded call behind it would never settle.
+#[tokio::test]
+async fn unbounded_tool_starts_beside_a_serialized_batch() {
+    use crate::message::ToolName;
+    use crate::tool::{DynamicTool, Scheduling};
+
+    let delegate_ran = Arc::new(Notify::new());
+    let order = Arc::new(Mutex::new(Vec::new()));
+
+    let gate = Arc::clone(&delegate_ran);
+    let add_order = Arc::clone(&order);
+    let add = DynamicTool::new(
+        ToolName::new("add").expect("name"),
+        "Waits until the delegate tool has run.",
+        json!({ "type": "object" }),
+        move |_args| {
+            let gate = Arc::clone(&gate);
+            let order = Arc::clone(&add_order);
+            Box::pin(async move {
+                gate.notified().await;
+                order.lock().expect("order").push("add".to_string());
+                Ok(crate::tool::ToolOutput::text("3"))
+            })
+        },
+    );
+
+    let delegate_order = Arc::clone(&order);
+    let delegate = DynamicTool::new(
+        ToolName::new("delegate").expect("name"),
+        "Hands a task to another agent.",
+        json!({ "type": "object" }),
+        move |_args| {
+            let order = Arc::clone(&delegate_order);
+            let gate = Arc::clone(&delegate_ran);
+            Box::pin(async move {
+                order.lock().expect("order").push("delegate".to_string());
+                gate.notify_one();
+                Ok(crate::tool::ToolOutput::text("reported"))
+            })
+        },
+    )
+    .with_scheduling(Scheduling::Unbounded);
+
+    let model = MockCompletionModel::from_turns([
+        MockTurn::from_contents([
+            named_tool_call_content("tc1", "add", json!({})),
+            named_tool_call_content("tc2", "delegate", json!({})),
+        ]),
+        MockTurn::text("done"),
+    ]);
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        AgentBuilder::new(model)
+            .dynamic_tool(add)
+            .dynamic_tool(delegate)
+            .build()
+            .prompt("go")
+            .max_turns(3)
+            .tool_concurrency(1)
+            .run(),
+    )
+    .await
+    .expect("the unbounded call must not wait for the serialized batch")
+    .expect("run should succeed");
+
+    assert_eq!(
+        *order.lock().expect("order"),
+        vec!["delegate".to_string(), "add".to_string()],
+        "delegate runs beside the pooled call, which settles after it"
+    );
+    let answers: Vec<String> = response
+        .messages
+        .iter()
+        .flat_map(|message| match message {
+            Message::User { content } => content
+                .iter()
+                .filter_map(|item| match item {
+                    UserContent::ToolResult(result) => result
+                        .call
+                        .provider()
+                        .map(|provider| provider.as_str().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(
+        answers,
+        vec!["tc1".to_string(), "tc2".to_string()],
+        "results still commit in call order"
+    );
+}
+
+/// A tool reads the id of the call it is serving off its inbound context: a
+/// tool whose work outlives its batch labels what it publishes by that id.
+#[tokio::test]
+async fn tool_reads_the_call_id_it_serves() {
+    use crate::message::{CallId, ToolName};
+    use crate::tool::{DynamicTool, ToolContext};
+
+    let echo = DynamicTool::new_with_context(
+        ToolName::new("echo_call_id").expect("name"),
+        "Echoes the id of the call it serves.",
+        json!({ "type": "object" }),
+        |context: &mut ToolContext, _args| {
+            Box::pin(async move {
+                let id = context
+                    .get::<CallId>()?
+                    .ok_or_else(|| crate::tool::ToolContextError::Missing("rig.call_id"))?;
+                Ok(crate::tool::ToolOutput::text(id.to_string()))
+            })
+        },
+    );
+
+    let model = MockCompletionModel::from_turns([
+        MockTurn::from_contents([named_tool_call_content("tc-42", "echo_call_id", json!({}))]),
+        MockTurn::text("done"),
+    ]);
+    let response = AgentBuilder::new(model)
+        .dynamic_tool(echo)
+        .build()
+        .prompt("go")
+        .max_turns(3)
+        .run()
+        .await
+        .expect("run should succeed");
+
+    let answers: Vec<String> = response
+        .messages
+        .iter()
+        .flat_map(|message| match message {
+            Message::User { content } => content
+                .iter()
+                .filter_map(|item| match item {
+                    UserContent::ToolResult(result) => result
+                        .content
+                        .iter()
+                        .filter_map(|part| part.as_text().map(str::to_owned))
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .next(),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(answers, vec!["tc-42".to_string()]);
+}

@@ -19,6 +19,12 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use super::ToolExecutionError;
 use crate::conversation::CallRef;
 
+impl ContextValue for crate::message::CallId {
+    /// The call the tool is serving, inserted by the dispatch boundary: a tool
+    /// that labels what it publishes by the call it answers reads it here.
+    const KEY: &'static str = "rig.call_id";
+}
+
 /// Context passed to every tool execution.
 ///
 /// Callers insert typed inbound values with [`insert`](Self::insert). Tools read

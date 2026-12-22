@@ -18,6 +18,7 @@ mod footprint;
 pub mod managed;
 mod output;
 mod result;
+mod scheduling;
 pub mod schema;
 mod source;
 pub mod validate;
@@ -35,6 +36,7 @@ pub use footprint::{Scope, Touches};
 pub use managed::{ManagedToolSink, ManagedToolToken};
 pub use output::{IntoToolOutput, ToolOutput};
 pub use result::{ToolErrorKind, ToolExecutionError, ToolResult};
+pub use scheduling::Scheduling;
 pub use schema::args_schema;
 pub use source::ToolSource;
 
