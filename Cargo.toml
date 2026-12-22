@@ -449,7 +449,7 @@ exclude = [
 default-members = ["."]
 
 [workspace.package]
-version = "0.48.1"
+version = "0.48.2"
 edition = "2024"
 # The toolchain in rust-toolchain.toml, the only one CI builds with.
 rust-version = "1.97.1"
@@ -474,7 +474,7 @@ rust-version = "1.97.1"
 #
 # The library is the workspace-root package; examples depend on it via
 # `rig.workspace = true` (add per-example features at the use site).
-riglite = { path = ".", version = "=0.48.1" }
+riglite = { path = ".", version = "=0.48.2" }
 anyhow = "1"
 assert_fs = "1"
 async-stream = "0.3"
