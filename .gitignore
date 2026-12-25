@@ -23,3 +23,5 @@ examples/discord_bot/Cargo.lock
 
 # Reference checkout of the downstream consumer (Shuvarie); evidence only.
 /ref/
+
+Cargo.lock
